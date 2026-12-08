@@ -7,4 +7,5 @@ idf_component_register(
         log
         freertos
         esp_system
+        esp_timer
 )

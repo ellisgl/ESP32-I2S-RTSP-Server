@@ -3,7 +3,6 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES
         rtsp_audio_server
-        rtsp_video_server
         esp_wifi
         esp_netif
         esp_event
