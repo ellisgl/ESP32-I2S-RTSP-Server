@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32 I2S RTSP Server — Installer</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; color: #222; }
+    code { background: #f2f2f2; padding: 0 .25em; border-radius: 3px; }
+    li { margin-bottom: .4rem; }
+  </style>
+</head>
+<body>
+  <h1>ESP32 I2S RTSP Server</h1>
+  <p>Streams an I2S MEMS microphone (ICS-43434, INMP441…) as RTSP audio.</p>
+
+  <esp-web-install-button manifest="manifest.json">
+    <span slot="unsupported">Your browser can't flash devices. Use Chrome or Edge on a desktop computer.</span>
+    <span slot="not-allowed">Open this page over HTTPS to flash devices.</span>
+  </esp-web-install-button>
+
+  <ol>
+    <li>Connect the ESP32 with a USB data cable.</li>
+    <li>Click <b>Connect</b>, pick the serial port, then <b>Install</b>.</li>
+    <li>When it finishes, enter your Wi-Fi network and password.</li>
+    <li>The installer then shows the stream address, e.g. <code>rtsp://192.168.1.50:554/stream</code>.</li>
+  </ol>
+
+  <p>Default wiring: SCK/BCLK → GPIO 14, WS/LRCLK → GPIO 15, SD → GPIO 13, mic L/R pin → GND.
+     Different pins need a custom build: see the
+     <a href="https://github.com/ellisgl/ESP32-I2S-RTSP-Server">project page</a>.</p>
+  <p>To change Wi-Fi later, open this page, click <b>Connect</b> and choose <b>Change Wi-Fi</b>.</p>
+</body>
+</html>

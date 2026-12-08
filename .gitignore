@@ -1,3 +1,4 @@
 build/*
 !build/.empty
 main/app_config.h
+__pycache__/
