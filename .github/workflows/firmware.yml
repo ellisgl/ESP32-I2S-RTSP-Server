@@ -21,7 +21,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # git describe sets the firmware version
 
@@ -31,7 +31,7 @@ jobs:
           esp_idf_version: ${{ env.IDF_VERSION }}
           target: esp32
           command: >-
-            git config --global --add safe.directory '*' &&
+            git config --global --add safe.directory $(pwd) &&
             idf.py build &&
             idf.py merge-bin -o merged.bin
 
@@ -86,7 +86,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: actions/download-artifact@v4
         with:
