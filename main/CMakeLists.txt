@@ -1,8 +1,10 @@
 idf_component_register(
-    SRCS "main.c"
+    SRCS "main.c" "wifi.c"
     INCLUDE_DIRS "."
     REQUIRES
         rtsp_audio_server
+        improv_serial
+        esp_app_format
         esp_wifi
         esp_netif
         esp_event

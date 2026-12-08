@@ -1,0 +1,110 @@
+name: Firmware
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IDF_VERSION: v6.1.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git describe sets the firmware version
+
+      - name: Build and merge image
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: ${{ env.IDF_VERSION }}
+          target: esp32
+          command: >-
+            git config --global --add safe.directory '*' &&
+            idf.py build &&
+            idf.py merge-bin -o merged.bin
+
+      - name: Package
+        run: |
+          version=$(git describe --tags --always)
+          name="esp32-i2s-rtsp-server-${version}"
+          mkdir -p dist
+          cp build/merged.bin "dist/${name}.bin"
+          cp build/esp32-i2s-rtsp-server.bin "dist/${name}-app.bin"
+          cp build/bootloader/bootloader.bin "dist/${name}-bootloader.bin"
+          cp build/partition_table/partition-table.bin "dist/${name}-partition-table.bin"
+          (cd dist && sha256sum *.bin > SHA256SUMS)
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.VERSION }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --notes "
+          **Flash:** use the [web installer](https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/), or
+          \`esptool.py --chip esp32 write-flash 0x0 esp32-i2s-rtsp-server-${TAG}.bin\`
+          then set Wi-Fi with the installer or \`tools/improv_provision.py\`."
+
+  pages:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Assemble installer site
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p site
+          cp web/index.html site/
+          cp "dist/esp32-i2s-rtsp-server-${TAG}.bin" site/firmware.bin
+          sed "s/__VERSION__/${TAG}/" web/manifest.json > site/manifest.json
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

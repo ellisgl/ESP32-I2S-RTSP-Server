@@ -1,114 +1,24 @@
 #include "driver/i2s_std.h"
-#include "esp_event.h"
+#include "esp_app_desc.h"
 #include "esp_log.h"
-#include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "soc/soc_caps.h"
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
-#include "app_config.h"
+#include "app_settings.h"
+#include "improv_serial.h"
 #include "rtsp_audio_server.h"
+#include "wifi.h"
 
 static const char *TAG = "main";
 
-#if (SAMPLE_RATE < 8000) || (SAMPLE_RATE > 48000)
-#error "SAMPLE_RATE out of supported range (8000..48000). Did you mean 44100 instead of 441000?"
-#endif
-
-#if (FRAME_SAMPLES < 128) || (FRAME_SAMPLES > 2048)
-#error "FRAME_SAMPLES out of supported range (128..2048)."
-#endif
-
-#if (INPUT_BITS != 32) || (OUTPUT_BITS != 16)
-#error "The processing chain expects 24-bit data in 32-bit I2S slots (INPUT_BITS 32) and 16-bit output."
-#endif
-
-// ── Defaults for options an older app_config.h may not define ──────────────
-
-// Digital gain before the 24→16-bit conversion, in 6 dB steps (0..7).
-// The mic only reaches full scale at 120 dB SPL, so room sound sits low in the
-// 16-bit range; 1–2 (+6/+12 dB) usually helps. Watch "clipped" in the log.
-#ifndef AUDIO_GAIN_SHIFT
-#define AUDIO_GAIN_SHIFT 0
-#endif
-#if (AUDIO_GAIN_SHIFT < 0) || (AUDIO_GAIN_SHIFT > 7)
-#error "AUDIO_GAIN_SHIFT must be 0..7"
-#endif
-
-#ifndef CLICK_LIMIT_DELTA
-#define CLICK_LIMIT_DELTA 0
-#endif
-
-// Audio queued between capture and the network, absorbs Wi-Fi stalls.
-#ifndef AUDIO_BUFFER_MS
-#define AUDIO_BUFFER_MS 500
-#endif
-
-// I2S DMA ring: 8 × 511 frames ≈ 93 ms at 44.1 kHz (default driver ring: ~33 ms).
-// 511 is the most frames that fit one 4092-byte DMA buffer at 32-bit stereo.
-#ifndef I2S_DMA_DESC_NUM
-#define I2S_DMA_DESC_NUM 8
-#endif
-#ifndef I2S_DMA_FRAME_NUM
-#define I2S_DMA_FRAME_NUM 511
-#endif
-
 #define STATS_INTERVAL_US (5 * 1000000)
-
-// ── Wi-Fi ─────────────────────────────────────────────────────────────────
-
-static EventGroupHandle_t s_wifi_events;
-#define WIFI_CONNECTED_BIT BIT0
-
-static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGW(TAG, "Disconnected — reconnecting…");
-        xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT);
-        esp_wifi_connect();
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t *e = (ip_event_got_ip_t *) data;
-        ESP_LOGI(TAG, "IP: " IPSTR, IP2STR(&e->ip_info.ip));
-        xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
-    }
-}
-
-static void wifi_start(void) {
-    s_wifi_events = xEventGroupCreate();
-
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi_event, NULL));
-
-    wifi_config_t wc = {};
-    strlcpy((char *) wc.sta.ssid, WIFI_SSID, sizeof(wc.sta.ssid));
-    strlcpy((char *) wc.sta.password, WIFI_PASSWORD, sizeof(wc.sta.password));
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
-    ESP_ERROR_CHECK(esp_wifi_start());
-
-    // Modem sleep (the default) holds transmissions until the next beacon,
-    // adding ~100 ms stalls that a live audio stream can't absorb.
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-
-    ESP_LOGI(TAG, "Connecting to %s…", WIFI_SSID);
-    xEventGroupWaitBits(s_wifi_events, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
-}
 
 // ── I2S ───────────────────────────────────────────────────────────────────
 
@@ -258,12 +168,41 @@ static void audio_task(void *pvParam) {
     }
 }
 
+// ── Improv provisioning ────────────────────────────────────────────────────
+
+static void stream_url(char *url, size_t len) {
+    char ip[16];
+    wifi_get_ip(ip, sizeof(ip));
+    if (ip[0]) {
+        snprintf(url, len, "rtsp://%s:%d/stream", ip, RTSP_PORT);
+    }
+}
+
+static bool improv_connect(const char *ssid, const char *password, char *url, size_t url_len) {
+    if (!wifi_try_credentials(ssid, password)) {
+        return false;
+    }
+    stream_url(url, url_len);
+    return true;
+}
+
+static improv_state_t improv_get_state(char *url, size_t url_len) {
+    char ip[16];
+    wifi_get_ip(ip, sizeof(ip));
+    if (!ip[0]) {
+        return IMPROV_STATE_READY;
+    }
+    stream_url(url, url_len);
+    return IMPROV_STATE_PROVISIONED;
+}
+
 // ── Entry point ────────────────────────────────────────────────────────────
 
 void app_main(void) {
-    ESP_LOGI(TAG, "ESP32 I2S→RTSP audio streamer");
+    const esp_app_desc_t *app = esp_app_get_description();
+    ESP_LOGI(TAG, "ESP32 I2S→RTSP audio streamer %s", app->version);
 
-    // NVS is required by the Wi-Fi driver.
+    // NVS holds the Wi-Fi credentials and is required by the Wi-Fi driver.
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -272,6 +211,20 @@ void app_main(void) {
     ESP_ERROR_CHECK(err);
 
     wifi_start();
+
+    // Improv stays available after provisioning so the network can be changed.
+    const improv_serial_config_t improv_cfg = {
+        .firmware_name    = "ESP32 I2S RTSP Server",
+        .firmware_version = app->version,
+        .chip_family      = "ESP32",
+        .device_name      = "ESP32 RTSP Mic",
+        .connect          = improv_connect,
+        .get_state        = improv_get_state,
+        .scan             = wifi_scan,
+    };
+    ESP_ERROR_CHECK(improv_serial_start(&improv_cfg));
+
+    wifi_wait_connected();
 
     rtsp_audio_server_config_t rtsp_cfg = {
         .port        = RTSP_PORT,

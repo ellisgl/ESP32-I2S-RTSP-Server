@@ -2,9 +2,15 @@
 
 #include "driver/gpio.h"
 
+// Optional build-time settings. Copy to main/app_config.h and keep only the
+// lines you want to change: anything left out uses the defaults in
+// main/app_settings.h. The project builds fine without this file.
+
 // ── Wi-Fi ────────────────────────────────────────────────────────────────
-#define WIFI_SSID       "YOUR_WIFI_SSID"
-#define WIFI_PASSWORD   "YOUR_WIFI_PASSWORD"
+// Optional: credentials set over USB with Improv (web installer or
+// tools/improv_provision.py) are saved on the device and take precedence.
+// #define WIFI_SSID       "YOUR_WIFI_SSID"
+// #define WIFI_PASSWORD   "YOUR_WIFI_PASSWORD"
 
 // ── I2S pin assignments ───────────────────────────────────────────────────
 // Matches existing INMP441 / ICS-43434 wiring.
