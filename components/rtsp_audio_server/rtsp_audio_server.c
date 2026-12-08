@@ -586,7 +586,7 @@ static void rtp_sender_task(void *pvParam)
                 } else {
                     sendto(s_rtp_sock, rtp, rtp_len, 0, (struct sockaddr *)&c->rtp_dst, sizeof(c->rtp_dst));
                 }
-                c->rtp_seq++;
+                ++c->rtp_seq;
                 c->rtp_ts += (uint32_t)s_packet_samples;
             }
             xSemaphoreGive(c->lock);
@@ -698,9 +698,9 @@ void rtsp_audio_server_get_stats(rtsp_audio_server_stats_t *out)
     for (int i = 0; i < MAX_CLIENTS; ++i) {
         /* Unlocked reads: these are only counters for the log. */
         if (s_clients[i].sock >= 0) {
-            out->clients++;
+            ++out->clients;
             if (s_clients[i].playing)
-                out->playing_clients++;
+                ++out->playing_clients;
         }
     }
 }

@@ -118,7 +118,7 @@ static volatile uint32_t s_i2s_overflows;
 // Runs in ISR context when the DMA ring fills before audio_task reads it:
 // each overflow is lost audio, heard as a click.
 static bool on_i2s_overflow(i2s_chan_handle_t handle, i2s_event_data_t *event, void *user_ctx) {
-    s_i2s_overflows++;
+    ++s_i2s_overflows;
     return false;
 }
 
@@ -181,7 +181,9 @@ static void audio_task(void *pvParam) {
     // DC estimate in 24-bit units, scaled by 2^DC_BLOCK_SHIFT so the filter
     // keeps full precision (a plain 16-bit version has a ±1024 dead zone).
     int64_t dc_acc   = 0;
+#if CLICK_LIMIT_DELTA > 0
     int32_t prev_pcm = 0;
+#endif
 
     int32_t  peak    = 0;
     uint32_t clipped = 0;
@@ -196,7 +198,7 @@ static void audio_task(void *pvParam) {
         }
 
         const size_t frames = bytes_read / (2 * sizeof(int32_t));
-        for (size_t i = 0; i < frames; i++) {
+        for (size_t i = 0; i < frames; ++i) {
 #if MIC_USE_LEFT_SLOT
             const int32_t slot_raw = raw[i * 2];
 #else
@@ -219,15 +221,15 @@ static void audio_task(void *pvParam) {
             } else if (delta < -CLICK_LIMIT_DELTA) {
                 y = prev_pcm - CLICK_LIMIT_DELTA;
             }
-#endif
             prev_pcm = y;
+#endif
 
             if (y > 32767) {
                 y = 32767;
-                clipped++;
+                ++clipped;
             } else if (y < -32768) {
                 y = -32768;
-                clipped++;
+                ++clipped;
             }
             pcm[i] = (int16_t) y;
 
