@@ -1,193 +1,117 @@
 # ESP32-I2S-RTSP-Server
 
-A minimal RTSP/RTP audio-only streaming server for the ESP32, designed to capture audio from I2S microphones and stream it to multiple clients via RTSP protocol.
-
-## Description
-
-This project implements a lightweight RTSP 1.0 (RFC 2326) server on the ESP32 that captures audio from an I2S digital microphone and streams it to up to 4 simultaneous RTSP clients. The audio is encoded in RTP L16 PCM mono format (big-endian) and transmitted over UDP, with RTSP control signaling over TCP.
-
-The server features:
-- **Real-time audio capture** from I2S digital microphones (e.g., INMP441, ICS-43434)
-- **Configurable sample rates**: 16 kHz or 44.1 kHz
-- **Audio processing**: DC blocking and click limiting to improve audio quality
-- **Multi-client support**: Up to 4 concurrent RTSP sessions
-- **WiFi integration**: Connects to your network for remote streaming
-- **Minimal footprint**: Optimized for resource-constrained ESP32 devices
+An RTSP/RTP audio streaming server for the ESP32. It captures audio from an I2S MEMS microphone (ICS-43434, INMP441 or similar) and streams it as uncompressed 16-bit PCM to up to 4 RTSP clients. It is built to feed [Frigate](https://frigate.video/) through go2rtc, which adds the video track Frigate needs (see [Using with Frigate](#using-with-frigate)).
 
 ## Features
 
-- ✅ RTSP 1.0 protocol compliance
-- ✅ RTP payload type 96 (L16 PCM mono, 16-bit big-endian)
-- ✅ Configurable audio parameters (sample rate, frame size, bit depth)
-- ✅ DC blocking filter to remove DC offset from microphone input
-- ✅ Click limiting to suppress audio spikes and clicks
-- ✅ Left/Right channel slot selection for stereo microphones
-- ✅ UDP unicast streaming
-- ✅ ESP-IDF 5.x / 6.x compatible
-- ✅ Non-blocking I/O using select()
-- ✅ Thread-safe audio frame handling with mutex protection
+- RTSP 1.0 (RFC 2326) with RTP over UDP or interleaved over TCP
+- RTP payload type 96: L16 PCM mono, 16-bit big-endian, 10 ms packets
+- Capture never waits on the network: a buffer (500 ms by default) between the I2S task and the sender task absorbs Wi-Fi stalls
+- Exact 44.1/48 kHz I2S clock from the ESP32 audio PLL
+- High-precision DC blocker and optional digital gain
+- Session timeouts, TCP keepalive and GET_PARAMETER keepalives, so dead clients don't hold slots
+- Health counters in the log every 5 seconds (dropouts, clipping, clients, free heap)
 
 ## Requirements
 
-### Hardware
+- ESP32 (tested on ESP32-D0WD-V3, 4 MB flash)
+- I2S MEMS microphone
+- ESP-IDF v6.1 or later (v5.x should work but is untested)
 
-- **ESP32 microcontroller** (ESP32-WROOM-32 or similar)
-- **I2S digital microphone** (INMP441, ICS-43434, or compatible)
-- **WiFi connectivity** (built-in to ESP32)
-- **USB serial adapter** (for flashing and debugging)
-- **Power supply** (5V recommended)
+### Wiring
 
-### Microphone Wiring
+Pins are set in `main/app_config.h`:
 
-The project is configured for the following I2S pin assignments (customizable in `app_config.h`):
-- **I2S_SCK_PIN** (GPIO 14): Bit clock (BCLK)
-- **I2S_WS_PIN** (GPIO 15): Word select / LRCLK
-- **I2S_SD_PIN** (GPIO 13): Serial data input
+| Signal | ESP32 GPIO | Mic pin |
+|---|---|---|
+| `I2S_SCK_PIN` | 14 | SCK / BCLK |
+| `I2S_WS_PIN` | 15 | WS / LRCLK |
+| `I2S_SD_PIN` | 13 | SD / DOUT |
 
-### Software
+Tie the mic's L/R pin to GND for the left slot (`MIC_USE_LEFT_SLOT 1`) or to VDD for the right slot (`0`).
 
-- **ESP-IDF** v5.0 or later (tested with v6.0)
-- **GCC** toolchain for ESP32
-- **Python 3.x** with esptool (for flashing)
-
-## Installation
-
-### 1. Prerequisites
-
-Install ESP-IDF v6.0 or later:
-```bash
-git clone https://github.com/espressif/esp-idf.git
-cd esp-idf
-git checkout v6.0
-./install.sh
-source export.sh
-```
-
-### 2. Clone the Repository
+## Build and flash
 
 ```bash
-git clone https://github.com/your-username/ESP32-I2S-RTSP-Server.git
-cd ESP32-I2S-RTSP-Server
-```
-
-### 3. Configure the Project
-
-Edit `main/app_config.h` to set:
-- **WiFi credentials**: `WIFI_SSID` and `WIFI_PASSWORD`
-- **I2S pin assignments**: `I2S_SCK_PIN`, `I2S_WS_PIN`, `I2S_SD_PIN`
-- **Audio parameters**: `SAMPLE_RATE`, `FRAME_SAMPLES`, `INPUT_BITS`, `OUTPUT_BITS`
-- **Microphone channel**: `MIC_USE_LEFT_SLOT` (1 for left, 0 for right)
-- **Audio processing**: `DC_BLOCK_SHIFT`, `CLICK_LIMIT_DELTA`
-
-### 4. Build the Project
-
-```bash
+cp main/app_config.h.example main/app_config.h   # then edit Wi-Fi and pins
 idf.py build
+idf.py -p /dev/ttyUSB0 flash monitor
 ```
 
-### 5. Flash the ESP32
+The log shows the stream URL once Wi-Fi is up:
+
+```
+RTSP server ready → rtsp://192.168.1.50:554/stream (L16 44100 Hz, 441-sample packets, 500 ms buffer)
+```
+
+The server ignores the path, so any `rtsp://<ip>/<path>` works.
+
+## Configuration (`main/app_config.h`)
+
+| Option | Default | Notes |
+|---|---|---|
+| `SAMPLE_RATE` | 44100 | 8000–48000. The ICS-43434 needs ≥ 23 kHz for its high-performance mode. |
+| `FRAME_SAMPLES` | 512 | Samples per I2S read. |
+| `MIC_USE_LEFT_SLOT` | 1 | See wiring. |
+| `DC_BLOCK_SHIFT` | 10 | DC blocker strength; larger = lower cutoff. |
+| `AUDIO_GAIN_SHIFT` | 0 | Gain in 6 dB steps (0–7). Raise it if `peak` stays low; lower it if `clipped` is non-zero. |
+| `CLICK_LIMIT_DELTA` | 0 | Slew limiter, 0 = off. It distorts transients and does not fix dropout clicks. |
+| `AUDIO_BUFFER_MS` | 500 | Audio buffered for the network. |
+| `RTSP_PORT` | 554 | |
+
+## Health log
+
+Every 5 seconds:
+
+```
+peak=4120 clipped=0 | i2s_overflows=0 net_dropped=0 queued=441 | clients=1 playing=1 | free_heap=98000
+```
+
+- `i2s_overflows`: the capture task fell behind and lost audio (heard as clicks). Should stay at 0.
+- `net_dropped`: samples discarded because the network fell more than `AUDIO_BUFFER_MS` behind. Occasional increases mean Wi-Fi trouble.
+- `queued`: samples waiting to be sent. Close to the buffer size means the network is struggling.
+- `peak` / `clipped`: level over the last 5 seconds, for setting `AUDIO_GAIN_SHIFT`.
+
+## Testing
 
 ```bash
-idf.py flash
+ffplay -rtsp_transport tcp rtsp://<ip>/stream
+ffmpeg -rtsp_transport tcp -i rtsp://<ip>/stream -t 30 test.wav
 ```
 
-### 6. Monitor Serial Output
+## Using with Frigate
 
-```bash
-idf.py monitor
+Frigate only accepts cameras with video, so let go2rtc (built into Frigate) add a black H.264 video track and encode the audio to AAC. Frigate then sees an ordinary camera:
+
+```yaml
+go2rtc:
+  streams:
+    esp32_mic:
+      - "exec:ffmpeg -hide_banner -loglevel error -rtsp_transport tcp -i rtsp://<esp32-ip>/stream -f lavfi -i color=c=black:s=640x360:r=5 -map 1:v -map 0:a -c:v libx264 -preset ultrafast -tune zerolatency -g 10 -c:a aac -b:a 128k -f rtsp {output}"
+
+cameras:
+  esp32_mic:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/esp32_mic
+          input_args: preset-rtsp-restream
+          roles: [record, audio]
+      output_args:
+        record: preset-record-generic-audio-copy
+    detect:
+      enabled: false
+    audio:
+      enabled: true
 ```
 
-The device will connect to WiFi and start the RTSP server. Watch for the IP address in the logs.
-
-## Usage
-
-### Starting the Server
-
-Once flashed and powered on, the ESP32 will:
-1. Connect to the configured WiFi network
-2. Initialize the I2S audio input
-3. Start the RTSP server on port 554
-4. Wait for client connections
-
-### Streaming Audio
-
-Connect an RTSP client to the server:
-
-```bash
-# Using ffplay
-ffplay rtsp://<ESP32_IP>/audio
-
-# Using vlc
-vlc rtsp://<ESP32_IP>/audio
-
-# Using gstreamer
-gst-launch-1.0 rtspsrc location=rtsp://<ESP32_IP>/audio ! queue ! rtpL16depay ! audioconvert ! alsasink
-
-# Using curl to test RTSP protocol
-curl -v rtsp://<ESP32_IP>/audio
-```
-
-Replace `<ESP32_IP>` with the actual IP address of your ESP32 (visible in the serial monitor).
-
-### Multiple Clients
-
-The server supports up to 4 simultaneous RTSP clients. Each client can independently control playback via RTSP commands (PLAY, PAUSE, TEARDOWN).
-
-## Configuration
-
-All configuration is done in `main/app_config.h`:
-
-### WiFi Settings
-```c
-#define WIFI_SSID       "YourSSID"
-#define WIFI_PASSWORD   "YourPassword"
-```
-
-### Audio Parameters
-```c
-#define SAMPLE_RATE     44100   // Hz (8000-48000)
-#define FRAME_SAMPLES   512     // Samples per read call (128-2048)
-#define INPUT_BITS      32      // Input bit depth from microphone
-#define OUTPUT_BITS     16      // Output bit depth for RTP
-```
-
-### Audio Processing
-```c
-#define DC_BLOCK_SHIFT      10      // DC blocker strength (larger = lower cutoff)
-#define CLICK_LIMIT_DELTA   12000   // Max sample jump (0 to disable)
-```
-
-### RTSP Settings
-```c
-#define RTSP_PORT       554     // RTSP port (default)
-```
+If `ffmpeg` is not on the `PATH` inside the Frigate container, run `which ffmpeg` there and use the full path.
 
 ## Troubleshooting
 
-**Q: No WiFi connection**
-- Verify SSID and password in `app_config.h`
-- Check WiFi signal strength
-- Monitor logs for connection errors
-
-**Q: Audio glitching or dropouts**
-- Reduce `FRAME_SAMPLES` for lower latency
-- Increase `DC_BLOCK_SHIFT` for stronger filtering
-- Check for CPU overload (monitor free heap)
-
-**Q: RTSP client connection fails**
-- Verify ESP32 IP address in serial monitor
-- Ensure ESP32 and client are on the same network
-- Check firewall settings (port 554 and UDP ports 5004-5005)
-
-**Q: Poor audio quality**
-- Adjust `CLICK_LIMIT_DELTA` to suppress clicks
-- Check microphone placement and wiring
-- Verify I2S pin configuration matches your hardware
+- **Clicks:** check `i2s_overflows` and `net_dropped` in the log. If both stay at 0, the clicks come from later in the chain.
+- **Client can't connect:** the server holds at most 4 clients. Sessions with no traffic are dropped after 90 seconds, and TCP clients that disappear are detected within about 25 seconds.
+- **No Wi-Fi:** check the SSID and password. The device reconnects automatically.
 
 ## License
 
-This project is licensed under the BSD 3-Clause License. See [LICENSE](LICENSE) for details.
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit issues or pull requests to improve the project.
+BSD 3-Clause. See [LICENSE](LICENSE).
